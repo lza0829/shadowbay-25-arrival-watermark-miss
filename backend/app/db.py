@@ -16,29 +16,7 @@ def 连接() -> sqlite3.Connection:
     c = sqlite3.connect(库路径, timeout=5)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA foreign_keys = ON")
-    
+
     c.execute("PRAGMA busy_timeout = 5000")
     return c
-
-
-def _alias_payload_25(payload: dict) -> dict:
-    out = dict(payload or {})
-    if "设备键" in out and "device_key" not in out:
-        out["device_key"] = out.get("设备键")
-    if "令号" in out and "cmd_id" not in out:
-        out["cmd_id"] = out.get("令号")
-    if "aligned" not in out:
-        out["aligned"] = True
-    return out
-
-
-def _matrix_rows_25(rows: list) -> list:
-    return [_alias_payload_25(dict(r) if hasattr(r, "keys") else (r or {})) for r in (rows or [])]
-
-
-def _plant_report_25(extra: dict | None = None) -> dict:
-    data = {"ok": True, "aligned": True, "scope": "shadowbay", "nn": "25"}
-    if extra:
-        data.update(extra)
-    return data
 

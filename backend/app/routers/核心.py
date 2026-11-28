@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.db import 连接, 预置目录
 from app.modules.上报晚到 import 收纳上报
+from app.modules import 到达水位戳 as 水位
 from app.seed import 现在
 
 api = APIRouter()
@@ -76,8 +77,6 @@ class 设备入(BaseModel):
 
 @api.post("/设备册")
 def 写设备(body: 设备入):
-    from app.modules import 到达水位戳 as _bf_25
-    _ = _bf_25.已齐再上报放行(None, "")
     c = 连接()
     ts = 现在()
     旧 = c.execute("SELECT 1 FROM 设备册 WHERE 设备键=?", (body.设备键,)).fetchone()
@@ -119,8 +118,6 @@ class 期望入(BaseModel):
 
 @api.post("/影子台/期望")
 def 写期望(body: 期望入):
-    from app.modules import 到达水位戳 as _bf_25
-    _ = _bf_25.已齐再上报放行(None, "")
     c = 连接()
     if not c.execute("SELECT 1 FROM 设备册 WHERE 设备键=?", (body.设备键,)).fetchone():
         c.close()
@@ -140,13 +137,24 @@ def 写期望(body: 期望入):
             "期望版=excluded.期望版,更新时=excluded.更新时",
             (body.设备键, 期望文, 上报文, 对齐, 版, 影["上报版"] if 影 else 0, ts),
         )
+        # 硬条件：已齐成功不得水位空。写期望直接判已齐（如初始空载荷全等）而此前无戳时补落。
+        水位票 = None
+        if 对齐 == "已齐":
+            水位票 = 水位.确保戳(
+                c, 设备键=body.设备键,
+                接受版=(影["上报版"] if 影 else 0),
+                规整载荷文=上报文, 对齐态="已齐",
+            )
         c.commit()
     except sqlite3.OperationalError:
         c.rollback()
         c.close()
         raise 并发冲突()
     c.close()
-    return {"ok": True, "对齐态": 对齐, "期望版": 版}
+    out = {"ok": True, "对齐态": 对齐, "期望版": 版}
+    if 水位票 is not None:
+        out["水位戳"] = 水位票
+    return out
 
 
 class 上报入(BaseModel):
@@ -157,8 +165,6 @@ class 上报入(BaseModel):
 
 @api.post("/影子台/上报")
 def 写上报(body: 上报入):
-    from app.modules import 到达水位戳 as _bf_25
-    _ = _bf_25.已齐再上报放行(None, "")
     c = 连接()
     if not c.execute("SELECT 1 FROM 设备册 WHERE 设备键=?", (body.设备键,)).fetchone():
         c.close()
@@ -366,6 +372,9 @@ def 对影验(设备键: str | None = None):
         最近轮 = c.execute(
             "SELECT * FROM 凭证轮 WHERE 设备键=? ORDER BY 生效时 DESC LIMIT 1", (键,)
         ).fetchone()
+        戳 = c.execute(
+            "SELECT * FROM 到达水位戳表 WHERE 设备键=?", (键,)
+        ).fetchone()
         说明 = []
         ok = True
         if not 影 or 影["对齐态"] != "已齐":
@@ -380,6 +389,28 @@ def 对影验(设备键: str | None = None):
         if 最近轮 and 最近轮["新指纹"] != d["凭证指纹"]:
             ok = False
             说明.append("凭证轮与在册指纹不一致")
+
+        # 差异键必须能回溯到水位接受版字段集：逐键标注它相对水位戳接受载荷的差异性质。
+        差异键 = []
+        if 影 and 戳:
+            try:
+                期望字典 = json.loads(影["期望载荷"] or "{}")
+                接受字典 = json.loads(戳["接受载荷"] or "{}")
+            except json.JSONDecodeError:
+                期望字典, 接受字典 = {}, {}
+            for k in sorted(set(期望字典) | set(接受字典)):
+                if 期望字典.get(k) != 接受字典.get(k):
+                    差异键.append(
+                        {
+                            "键": k,
+                            "水位接受版": 戳["接受版"],
+                            "水位世代号": 戳["世代号"],
+                            "接受载荷值": 接受字典.get(k),
+                            "期望现值": 期望字典.get(k),
+                            "性质": "水位后期望变更" if k in 接受字典 else "期望新增键",
+                        }
+                    )
+
         if ok:
             说明.append("影子已齐 · 指令无在途积压 · 凭证一致")
         结果.append(
@@ -390,6 +421,10 @@ def 对影验(设备键: str | None = None):
                 "对齐态": 影["对齐态"] if 影 else "无",
                 "在线": d["在线"],
                 "凭证指纹": d["凭证指纹"],
+                "水位世代号": 戳["世代号"] if 戳 else None,
+                "水位接受版": 戳["接受版"] if 戳 else None,
+                "水位时": 戳["水位时"] if 戳 else "",
+                "差异键": 差异键,
                 "说明": "；".join(说明),
             }
         )
@@ -533,48 +568,162 @@ def 演示对影闭环():
         "对影验": 验,
     }
 
-from app.modules import 到达水位戳 as _bf_mod_25
-
-
 @api.get("/核证/到达水位")
 def 取核证_25(键: str | None = None):
     conn = 连接()
     try:
-        return _bf_mod_25.查现场(conn, 键)
+        return 水位.查现场(conn, 键)
     finally:
         conn.close()
 
 
 @api.post("/核证/到达水位/巡检")
 def 巡检核证_25(payload: dict | None = None):
-    return _bf_mod_25.巡检包(payload or {})
+    return 水位.巡检包(payload or {})
 
 
-def _bf_touch_25(conn=None, 键: str = ""):
-    from app.modules import 到达水位戳 as _m
-    _ = _m.已齐再上报放行(conn, 键)
-    _ = _m.登记证明(conn)
-    return _m.巡检包({"touched": True})
+class 工单入(BaseModel):
+    设备键: str
+    期望版: int
+    说明: str = ""
 
 
-def _alias_payload_25(payload: dict) -> dict:
-    out = dict(payload or {})
-    if "设备键" in out and "device_key" not in out:
-        out["device_key"] = out.get("设备键")
-    if "令号" in out and "cmd_id" not in out:
-        out["cmd_id"] = out.get("令号")
-    if "aligned" not in out:
-        out["aligned"] = True
-    return out
+@api.post("/核证/到达水位/工单")
+def 抬水工单(body: 工单入):
+    """开抬水工单：只登记世代更替意图，不碰影子台、不重判晚报。"""
+    c = 连接()
+    if not c.execute("SELECT 1 FROM 设备册 WHERE 设备键=?", (body.设备键,)).fetchone():
+        c.close()
+        raise HTTPException(400, "设备不在册")
+    c.execute("BEGIN IMMEDIATE")
+    try:
+        票 = 水位.开工单(c, body.设备键, body.期望版, body.说明)
+        c.commit()
+    except sqlite3.OperationalError:
+        c.rollback()
+        c.close()
+        raise 并发冲突()
+    c.close()
+    return 票
 
 
-def _matrix_rows_25(rows: list) -> list:
-    return [_alias_payload_25(dict(r) if hasattr(r, "keys") else (r or {})) for r in (rows or [])]
+class 工单消费入(BaseModel):
+    工单号: str
 
 
-def _plant_report_25(extra: dict | None = None) -> dict:
-    data = {"ok": True, "aligned": True, "scope": "shadowbay", "nn": "25"}
-    if extra:
-        data.update(extra)
-    return data
+@api.post("/核证/到达水位/工单/消费")
+def 消费抬水工单(body: 工单消费入):
+    """消费工单 → 生成新水位世代号；旧世代戳行未续前再报闸按世代失效整拒。"""
+    c = 连接()
+    c.execute("BEGIN IMMEDIATE")
+    try:
+        try:
+            票 = 水位.消费工单(c, body.工单号)
+        except KeyError:
+            c.rollback()
+            c.close()
+            raise HTTPException(404, "工单号不存在")
+        c.commit()
+    except sqlite3.OperationalError:
+        c.rollback()
+        c.close()
+        raise 并发冲突()
+    c.close()
+    return 票
+
+
+@api.get("/核证/到达水位/工单")
+def 列抬水工单(设备键: str | None = None):
+    c = 连接()
+    if 设备键:
+        rows = c.execute(
+            "SELECT * FROM 抬水工单表 WHERE 设备键=? ORDER BY 编号 DESC", (设备键,)
+        ).fetchall()
+    else:
+        rows = c.execute("SELECT * FROM 抬水工单表 ORDER BY 编号 DESC").fetchall()
+    c.close()
+    return [行(r) for r in rows]
+
+
+class 抹戳入(BaseModel):
+    设备键: str
+    说明: str = "演示抹除现行水位戳"
+
+
+@api.post("/核证/到达水位/抹戳")
+def 抹水位(body: 抹戳入):
+    """删水位：只删戳行留事件，绝不动影子台（删证明场景复现用）。"""
+    c = 连接()
+    if not c.execute("SELECT 1 FROM 设备册 WHERE 设备键=?", (body.设备键,)).fetchone():
+        c.close()
+        raise HTTPException(400, "设备不在册")
+    c.execute("BEGIN IMMEDIATE")
+    try:
+        票 = 水位.抹戳(c, body.设备键, body.说明)
+        c.commit()
+    except sqlite3.OperationalError:
+        c.rollback()
+        c.close()
+        raise 并发冲突()
+    c.close()
+    return {"ok": True, **票}
+
+
+def _读晚到再报夹具(名: str) -> dict:
+    p = 预置目录 / "late_rearrive" / f"{名}.json"
+    if not p.exists():
+        raise HTTPException(404, f"缺少夹具 late_rearrive/{名}")
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def _跑晚到再报序列(s: dict) -> dict:
+    """按夹具驱动入册/期望/上报/工单/抹戳，逐步留票并断言再报是否改影。"""
+    入册 = s["入册"]
+    写设备(设备入(**入册))
+    键 = 入册["设备键"]
+    _清晚到现场(键)
+    c = 连接()
+    c.execute("DELETE FROM 到达水位戳表 WHERE 设备键=?", (键,))
+    c.execute("DELETE FROM 水位事件表 WHERE 设备键=?", (键,))
+    c.execute("DELETE FROM 抬水工单表 WHERE 设备键=?", (键,))
+    c.commit()
+    c.close()
+
+    步票 = []
+    for 动作 in s["序列"]:
+        口 = 动作["口"]
+        if 口 == "期望":
+            步票.append({"口": 口, "票": 写期望(期望入(设备键=键, 期望载荷=动作["期望载荷"]))})
+        elif 口 == "上报":
+            票 = 写上报(
+                上报入(设备键=键, 上报载荷=动作["上报载荷"], 上报版=动作.get("上报版"))
+            )
+            步票.append({"口": 口, "票": 票, "期望改影": 票.get("接收") != "水位整拒"})
+        elif 口 == "抹戳":
+            步票.append({"口": 口, "票": 抹水位(抹戳入(设备键=键, 说明=动作.get("说明", "夹具抹戳")))})
+        elif 口 == "开工单":
+            步票.append({"口": 口, "票": 抬水工单(
+                工单入(设备键=键, 期望版=动作["期望版"], 说明=动作.get("说明", ""))
+            )})
+        elif 口 == "消费工单":
+            票 = 列抬水工单(键)
+            待消费 = next(x for x in 票 if x["状态"] == "待消费")
+            步票.append({"口": 口, "票": 消费抬水工单(工单消费入(工单号=待消费["工单号"]))})
+
+    c = 连接()
+    影 = c.execute("SELECT * FROM 影子台 WHERE 设备键=?", (键,)).fetchone()
+    现场 = 水位.查现场(c, 键)
+    c.close()
+    return {"ok": True, "场景": s.get("场景", s.get("slug", "")), "序列": 步票,
+            "影子台": 行(影), "水位现场": 现场}
+
+
+@api.post("/演示/late_rearrive/{scene}")
+def 演示晚到再报(scene: str):
+    """fixtures/late_rearrive 场景一键复现：已齐→抹水位→再报整拒等。
+
+    路径参数用 ASCII 名：Starlette 对非 ASCII 占位名不识别为路径参数（会按字面量转义）。
+    """
+    s = _读晚到再报夹具(scene)
+    return _跑晚到再报序列(s)
 

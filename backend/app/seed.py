@@ -26,13 +26,6 @@ STUBS = [
 ]
 
 建表 = """
-CREATE TABLE IF NOT EXISTS 到达水位戳表 (
-  编号 INTEGER PRIMARY KEY AUTOINCREMENT,
-  设备键 TEXT, 接受版 TEXT, 载荷哈希 TEXT, 工单 TEXT, 状态 TEXT,
-  时刻 TEXT NOT NULL DEFAULT '',
-  载荷 TEXT NOT NULL DEFAULT '{}'
-);
-
 CREATE TABLE IF NOT EXISTS 设备册 (
   设备键 TEXT PRIMARY KEY,
   别名 TEXT NOT NULL,
@@ -112,34 +105,25 @@ def _迁移影子列(c) -> None:
         c.execute("ALTER TABLE 影子台 ADD COLUMN 拒收说明 TEXT NOT NULL DEFAULT ''")
 
 
+def _迁移旧水位表(c) -> None:
+    """旧库到达水位戳表为无闸空桩（编号自增、无设备键主键），落成正式表前整体废弃。
+
+    空桩表无任何现行戳语义，保留只会让再报闸误判为「有戳」，故 DROP 后由模块重建。
+    """
+    列 = {r["name"] for r in c.execute("PRAGMA table_info(到达水位戳表)").fetchall()}
+    if 列 and "世代号" not in 列:
+        c.execute("DROP TABLE 到达水位戳表")
+
+
 def 初始化库() -> None:
+    from app.modules import 到达水位戳
     c = 连接()
     c.executescript(建表)
     _迁移影子列(c)
+    _迁移旧水位表(c)
+    到达水位戳.初始化(c)
     c.execute("DELETE FROM 空桩")
     c.executemany("INSERT INTO 空桩(名, 状态) VALUES (?, ?)", [(s, "空桩") for s in STUBS])
     c.commit()
     c.close()
-
-
-def _alias_payload_25(payload: dict) -> dict:
-    out = dict(payload or {})
-    if "设备键" in out and "device_key" not in out:
-        out["device_key"] = out.get("设备键")
-    if "令号" in out and "cmd_id" not in out:
-        out["cmd_id"] = out.get("令号")
-    if "aligned" not in out:
-        out["aligned"] = True
-    return out
-
-
-def _matrix_rows_25(rows: list) -> list:
-    return [_alias_payload_25(dict(r) if hasattr(r, "keys") else (r or {})) for r in (rows or [])]
-
-
-def _plant_report_25(extra: dict | None = None) -> dict:
-    data = {"ok": True, "aligned": True, "scope": "shadowbay", "nn": "25"}
-    if extra:
-        data.update(extra)
-    return data
 

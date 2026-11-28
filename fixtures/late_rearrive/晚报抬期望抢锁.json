@@ -1,0 +1,22 @@
+{
+  "场景": "晚报与抬期望抢锁：BEGIN IMMEDIATE 失败闭，绝不静默吞报",
+  "slug": "late-report-vs-expectation-lock",
+  "lanes": ["抬期望", "回声上报"],
+  "expect": "fail_closed_no_half",
+  "入册": {
+    "设备键": "dev-25-race",
+    "别名": "再报探针·抢锁",
+    "凭证指纹": "fp-25"
+  },
+  "对齐载荷": { "mode": "edge", "interval_sec": 30 },
+  "序列": [
+    { "口": "期望", "期望载荷": { "mode": "edge", "interval_sec": 30 } },
+    { "口": "上报", "上报版": 1, "上报载荷": { "mode": "edge", "interval_sec": 30 } }
+  ],
+  "断言": {
+    "抢锁失败_状态码": 503,
+    "失败闭_影子不变": true,
+    "失败闭_无半截事件": true,
+    "重试可成功": true
+  }
+}
